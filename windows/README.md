@@ -1,10 +1,12 @@
 # 搞机灵 V1.16 for Windows
 
-面向 Windows 10/11 x64。桌面窗口显示 V1.16，关于页显示构建 7，命令行显示 1.16+7。使用按用户安装的 x64 MSI，无需管理员权限。安装包未进行 Authenticode 签名。
+面向 Windows 10/11 x64。桌面窗口显示 V1.16，当前源码的关于页显示构建 8，命令行显示 1.16+8。使用按用户安装的 x64 MSI，无需管理员权限。安装包未进行 Authenticode 签名。
 
 ## 安装与运行
 
-从发布页下载 `GaoJiLing-1.16+7-Windows-x64.msi` 和同名 `.sha256`，用 `Get-FileHash -Algorithm SHA256` 核对后运行 MSI。升级前先从通知区域退出旧版。若旧版使用自定义安装目录，请继续用 `INSTALLDIR` 指定原目录。从开始菜单打开搞机灵。主窗口优先使用本机 WebView2 Runtime，系统未提供该组件时使用独立的 Microsoft Edge 应用窗口或系统浏览器。
+从 [Windows 正式发布页](https://github.com/UCASerYff/GaoJiLing/releases/tag/windows-v1.16-build.7) 下载 `GaoJiLing-1.16+7-Windows-x64.msi` 和同名 `.sha256`，用 `Get-FileHash -Algorithm SHA256` 核对后运行 MSI。升级前先从通知区域退出旧版，并沿用原安装目录。从开始菜单打开搞机灵。主窗口优先使用本机 WebView2 Runtime，系统未提供该组件时使用独立的 Microsoft Edge 应用窗口或系统浏览器。
+
+构建 8 让桌面和无窗口服务共用资料目录锁。命令行统计只读已完成检查点的数据库。关闭唤起条和浮窗后暂停鼠标轮询。原生窗口只使用经过检测的 x64 WebView2 Runtime，仍可回退到独立 Edge 窗口或系统浏览器。
 
 构建 7 从高清书法原图裁去 Windows 图标底板外的透明留边，保留原有字迹、黑色底板和透明圆角。桌面所用的 48、60、72、84 和 96 像素帧独立生成，主窗口、托盘和安装快捷方式采用同一批资源。
 
@@ -20,7 +22,7 @@
 
 点击、悬停桌面唤起条，或按 Ctrl+Alt+G（可改为 Ctrl+Alt+M）可打开浮窗。拖动唤起条或浮窗顶部的 CPU 区域可以移动位置。鼠标移出、外部点击或按 Esc 可收起。Ctrl+, 打开设置，Ctrl+Shift+E 打开数据设置。全局快捷键冲突、通知投递和登录启动状态由 Windows 报告。
 
-旧 MSI 的卸载流程会移除旧登录快捷方式。如果之前开启了登录启动，升级后可在模块设置里核对 Windows 登记状态并重新开启。
+从构建 8 起，覆盖升级沿用原安装目录并保留已登记的登录快捷方式和 Windows 的启用状态。普通卸载只尝试移除能核实归属的登录快捷方式。
 
 ## 工作区
 
@@ -67,13 +69,13 @@ Windows 通知由系统通知设置及专注模式决定是否显示。登录启
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Python <虚拟环境中的 python.exe>
 ```
 
-脚本运行测试并在 `windows/dist` 生成安装包和 SHA-256 文件。隔离冒烟用 `smoke-installed.ps1 -Package <MSI 路径> -Python <python.exe>`。传入 `-PreviousPackage <构建 6 的 MSI 路径>` 可核对 Windows Installer 从旧构建升级。冒烟校验原包摘要，使用独立的 MSI 标识与合成资料执行安装、运行和卸载。
+脚本运行测试并在 `windows/dist` 生成安装包和 SHA-256 文件。隔离冒烟用 `smoke-installed.ps1 -Package <MSI 路径> -Python <python.exe>`。传入 `-PreviousPackage <构建 7 的 MSI 路径>` 可核对 Windows Installer 从旧构建升级。冒烟校验原包摘要，使用独立的 MSI 标识与合成资料执行安装、运行和卸载。
 
 用 `<python.exe> smoke-desktop.py --exe <构建目录中的 GaoJiLing.exe>` 在独立的非活动 Windows 桌面验证通知区域回调、窗口和退出流程。加 `--require-webview2` 可要求原生 WebView2 窗口和实际页面内容都通过。用 `<python.exe> tests/smoke_tray_shell.py build/package/AppIcon.ico` 在运行 Explorer 的 Windows 会话验证实际的 Shell 图标登记、重新登记和移除。测试使用自己的隐藏窗口和图标，不修改通知区域偏好。
 
 CI 会比较冻结程序内的 ICO 和原生图标资源，并向 Windows 请求 100%、125%、150%、175%、200% 的尺寸。向桌面冒烟传入 `--expected-icon build/package/AppIcon.ico` 可核对窗口实际选中的 HICON。加 `--icon-artifacts <截图目录>` 可保存 WebView2「应用」页在五档浏览器缩放下的截图。
 
-运行 `GaoJiLing-cli.exe --version` 查看版本。用 `--inspect` 查看资料条数，或用 `--serve --no-browser --data-dir <隔离目录> --port <本机端口>` 进行独立调试。
+运行 `GaoJiLing-cli.exe --version` 查看版本。关闭正在使用同一资料目录的实例后，可用 `--inspect` 只读查看资料条数。若上次退出后还有待恢复的 SQLite 日志，先正常启动并退出搞机灵，让主程序完成数据恢复。独立调试可用 `--serve --no-browser --data-dir <隔离目录> --port <本机端口>`。
 
 ## 构建 4 验收
 

@@ -17,7 +17,6 @@ with warnings.catch_warnings():
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from gaojiling.autostart import SHORTCUT_NAME
 from gaojiling.version import BUILD, BUNDLE_ID, MARKETING, display
 
 
@@ -61,13 +60,14 @@ def package(path, files, work):
     summary.SetProperty(msilib.PID_WORDCOUNT, 10)
     summary.Persist()
     add = lambda table, rows: msilib.add_data(db, table, rows)
+    registration_key = "Software\\GaoSeries\\" + BUNDLE_ID
     add("Property", [
         ("UpgradeCode", upgrade),
         ("ARPPRODUCTICON", "GaoJiLingIcon.ico"),
         ("ARPINSTALLLOCATION", "[INSTALLDIR]"),
         ("ARPNOMODIFY", "1"),
         ("MSIFASTINSTALL", "3"),
-        ("SecureCustomProperties", "GAOISOLATED;INSTALLDIR;GAOOLDVERSION;GAONEWVERSION"),
+        ("SecureCustomProperties", "GAOISOLATED;INSTALLDIR;GAOOLDVERSION;GAONEWVERSION;GAOPREVIOUSINSTALLDIR"),
     ])
     add("LaunchCondition", [
         ('MsiAMD64 AND GAOWINDOWSMAJOR = "#10"', "GaoJiLing requires Windows 10 or 11 x64."),
@@ -79,21 +79,43 @@ def package(path, files, work):
         (upgrade, PRODUCT_VERSION, None, None, 2, None, "GAONEWVERSION"),
     ])
     # MSI's VersionNT64 and WindowsBuild are compatibility values on newer Windows.
-    add("AppSearch", [("GAOWINDOWSMAJOR", "GaoWindowsMajor")])
-    add("RegLocator", [("GaoWindowsMajor", 2, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentMajorVersionNumber", 18)])
+    add("AppSearch", [("GAOWINDOWSMAJOR", "GaoWindowsMajor"), ("GAOPREVIOUSINSTALLDIR", "GaoPreviousInstallDir")])
+    add("RegLocator", [
+        ("GaoWindowsMajor", 2, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentMajorVersionNumber", 18),
+        ("GaoPreviousInstallDir", 1, registration_key, "InstallDirectory", 18),
+    ])
     actions = {"AppSearch", "FindRelatedProducts", "LaunchConditions", "CostInitialize", "FileCost", "CostFinalize",
                "InstallValidate", "InstallInitialize", "ProcessComponents", "RemoveRegistryValues",
                "RemoveShortcuts", "RemoveFiles", "RemoveFolders", "CreateFolders", "InstallFiles",
                "CreateShortcuts", "WriteRegistryValues", "RegisterUser", "RegisterProduct", "UnpublishFeatures",
                "PublishFeatures", "PublishProduct", "InstallFinalize"}
     installation_order = {"AppSearch": 95, "LaunchConditions": 250}
+    upgrade_location = ("SetUpgradeInstallLocation", "GAOOLDVERSION AND GAOPREVIOUSINSTALLDIR AND NOT INSTALLDIR AND NOT GAOISOLATED", 225)
     add("InstallExecuteSequence", [(action, condition, installation_order.get(action, order))
                                    for action, condition, order in sequence.InstallExecuteSequence if action in actions]
-        + [("RemoveExistingProducts", "GAOOLDVERSION", 1510), ("SetInstallLocation", None, 1020)])
+        + [
+            upgrade_location,
+            ("SetInstallLocation", None, 1020),
+            ("CheckUpgradeInstallLocation",
+             "GAOOLDVERSION AND NOT GAOISOLATED AND (NOT GAOPREVIOUSINSTALLDIR OR NOT (INSTALLDIR ~= GAOPREVIOUSINSTALLDIR))", 1021),
+            ("UninstallOwnedStartup",
+             'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT GAOISOLATED', 2590),
+            # Register the new shared components before releasing the old ones.
+            # The old package's startup RemoveFile is attached to Registration.
+            ("InstallExecute", "GAOOLDVERSION", 6500),
+            ("RemoveExistingProducts", "GAOOLDVERSION", 6550),
+        ])
     add("InstallUISequence", [(action, condition, installation_order.get(action, order))
                               for action, condition, order in sequence.InstallUISequence
-                              if action in {"AppSearch", "FindRelatedProducts", "LaunchConditions", "CostInitialize", "FileCost", "CostFinalize", "ExecuteAction"}])
-    add("CustomAction", [("SetInstallLocation", 51, "ARPINSTALLLOCATION", "[INSTALLDIR]")])
+                              if action in {"AppSearch", "FindRelatedProducts", "LaunchConditions", "CostInitialize",
+                                            "FileCost", "CostFinalize", "ExecuteAction"}] + [upgrade_location])
+    add("CustomAction", [
+        ("SetInstallLocation", 51, "ARPINSTALLLOCATION", "[INSTALLDIR]"),
+        ("SetUpgradeInstallLocation", 51, "INSTALLDIR", "[GAOPREVIOUSINSTALLDIR]"),
+        ("CheckUpgradeInstallLocation", 19, None, "GaoJiLing must upgrade in its verified existing install directory."),
+        # Installed EXE, deferred with user impersonation, continue on failure.
+        ("UninstallOwnedStartup", 18 | 0x400 | 0x40, "File1", "--installer-remove-owned-startup"),
+    ])
     add("Directory", [
         ("TARGETDIR", None, "SourceDir"),
         ("LocalAppDataFolder", "TARGETDIR", "."),
@@ -101,7 +123,6 @@ def package(path, files, work):
         ("VendorFolder", "UserPrograms", "GaoSer~1|GaoSeries"),
         ("INSTALLDIR", "VendorFolder", "GaoJiL~1|GaoJiLing"),
         ("ProgramMenuFolder", "TARGETDIR", "."),
-        ("StartupFolder", "TARGETDIR", "."),
     ])
     add("Feature", [("Application", None, "GaoJiLing", "System monitor", 1, 1, "INSTALLDIR", 0)])
 
@@ -119,7 +140,7 @@ def package(path, files, work):
     add("Component", components)
     add("File", records)
     add("FeatureComponents", [("Application", row[0]) for row in components])
-    add("Registry", [("AppRegistration", 1, "Software\\GaoSeries\\" + BUNDLE_ID,
+    add("Registry", [("AppRegistration", 1, registration_key,
                       "InstallDirectory", "[INSTALLDIR]", "Registration")])
     add("Shortcut", [("MainShortcut", "ProgramMenuFolder", "GaoJiLnk|GaoJiLing", "Registration", "[#File1]", None,
                       "GaoJiLing system monitor", None, "GaoJiLingIcon.ico", 0, 1, "INSTALLDIR")])
@@ -139,7 +160,6 @@ def package(path, files, work):
         ("MsiShortcutProperty", "PropVariantValue", "N", None, None, None, None, "Formatted", None, None),
     ])
     add("MsiShortcutProperty", [("MainShortcutAppID", "MainShortcut", "System.AppUserModel.ID", BUNDLE_ID)])
-    add("RemoveFile", [("GaoStartup", "Registration", "GaoSta~1.lnk|" + SHORTCUT_NAME, "StartupFolder", 2)])
 
     cabinet = work / "payload.cab"
     cabinet.unlink(missing_ok=True)

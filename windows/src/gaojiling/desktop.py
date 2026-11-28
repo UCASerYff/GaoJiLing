@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import deque
 import ctypes as c
 from dataclasses import dataclass
-import hashlib
 import math
 import os
 from pathlib import Path
@@ -14,7 +13,7 @@ import shutil
 import sys
 import tempfile
 import time
-from threading import Event
+from threading import Event, Thread
 import tkinter as tk
 from tkinter import filedialog
 from urllib.parse import urlencode
@@ -29,6 +28,7 @@ from gaojiling.geometry import (DRAG_THRESHOLD, PANEL_INSET, SNAP_DISTANCE, Pane
 from gaojiling.resources import asset_root
 from gaojiling.ownedview import OwnedView
 from gaojiling.version import MARKETING
+from gaojiling.viewprofiles import collect_stale, retire_window
 from gaojiling import win32 as win
 
 
@@ -48,34 +48,18 @@ _PICK_OPTIONS = {
 }
 
 
-class DesktopInstance:
-    """Keep one sampler per data directory and signal its window on second launch."""
-
-    def __init__(self, directory: Path):
-        digest = hashlib.sha256(os.path.normcase(str(directory.resolve())).encode("utf-8")).hexdigest()[:24]
-        self.name = "GaoJiLing." + digest
-        c.set_last_error(0)
-        self.handle = win.create_mutex(None, False, "Local\\" + self.name)
-        result = c.get_last_error()
-        if not self.handle:
-            raise c.WinError(result)
-        self.existing = result == 183
-
-    def activate(self):
-        for _ in range(80):
-            hwnd = win.find_window(_WINDOW_CLASS, self.name)
-            if hwnd:
-                owner = win.w.DWORD()
-                win.window_pid(hwnd, c.byref(owner))
-                if owner.value:
-                    win.allow_foreground(owner.value)
-                if win.post_message(hwnd, _ACTIVATE_MESSAGE, 0, 0):
-                    return True
-            time.sleep(0.1)
-        return False
-
-    def close(self):
-        win.close_handle(self.handle)
+def activate_instance(name):
+    for _ in range(80):
+        hwnd = win.find_window(_WINDOW_CLASS, name)
+        if hwnd:
+            owner = win.w.DWORD()
+            win.window_pid(hwnd, c.byref(owner))
+            if owner.value:
+                win.allow_foreground(owner.value)
+            if win.post_message(hwnd, _ACTIVATE_MESSAGE, 0, 0):
+                return True
+        time.sleep(0.1)
+    return False
 
 
 def _desktop_window(root, title):
@@ -199,6 +183,10 @@ class Desktop:
         self.strip_rect = self.panel_rect = None
         self.strip_down = self.panel_down = None
         self.panel_monitor = self.panel_frame = None
+        self.home_display = None
+        self.strip_monitor = None
+        self.strip_monitor_target = None
+        self.next_monitor_refresh = 0.0
         self.strip_hovered_since = None
         self.reenter_required = False
         self.esc_down = False
@@ -347,7 +335,8 @@ class Desktop:
         if message == _EXPLORER_RESTART:
             self.commands.put(self._register_tray)
             return 0
-        if message in (0x7E, 0x219):  # display topology and work area
+        if message in (0x7E, 0x219, 0x2E0) or (message == 0x1A and wparam == 0x2F):
+            # Display topology, DPI or SPI_SETWORKAREA notifications.
             self.commands.put(self._display_changed)
         if message == 0x218 and wparam == 4:  # PBT_APMSUSPEND
             self.commands.put(self._close_panel)
@@ -518,11 +507,18 @@ class Desktop:
             win.post_message(hwnd, 0x10, 0, 0)  # WM_CLOSE
 
     def _drop_view(self, key, view):
-        view.process.close()
+        stopped = False
+        try:
+            stopped = not view.process.is_running()
+        except OSError:
+            pass
+        finally:
+            view.process.close()
         if view.icons:
             view.icons.close()
-        shutil.rmtree(view.signals, ignore_errors=True)
         del self.views[key]
+        if stopped:
+            retire_window(view.signals, self.profile)
 
     def _show_main(self):
         self._close_panel()
@@ -534,7 +530,11 @@ class Desktop:
 
     def _display_changed(self):
         self._close_panel()
+        if self.strip_rect:
+            win.show_window(self.strip_hwnd, win.SW_HIDE)
         self.strip_rect = None
+        self.strip_monitor = None
+        self.strip_hovered_since = None
 
     def _reposition(self, reset=False):
         self._close_panel()
@@ -570,7 +570,18 @@ class Desktop:
 
     def _strip_location(self, point):
         panel = self.service.store.panel
-        monitor = win.named_monitor(panel.get("displayId")) or win.current_monitor(point) if panel.get("displayId") else self.home_monitor
+        stored_display = panel.get("displayId")
+        target = stored_display or self.home_display
+        now = time.monotonic()
+        if self.strip_monitor is None or target != self.strip_monitor_target or now >= self.next_monitor_refresh:
+            monitor = win.named_monitor(target) or win.current_monitor(point)
+            if not stored_display:
+                self.home_display = monitor[0]
+            self.strip_monitor = monitor
+            self.strip_monitor_target = stored_display or self.home_display
+            # Periodically requery the work area in case a Shell change was not broadcast here.
+            self.next_monitor_refresh = now + 1
+        monitor = self.strip_monitor
         return monitor, handle_frame(monitor[2], self.settings["edge"], panel["verticalRatio"], panel["horizontalRatio"])
 
     def _begin_strip(self, _event):
@@ -769,7 +780,10 @@ class Desktop:
         except (AppError, OSError, tk.TclError) as error:
             self.service.message = f"桌面监控操作失败：{error}"
         if not self.stopping:
-            self.root.after(33, self._tick)
+            self.root.after(33 if self._pointer_work_needed() else 150, self._tick)
+
+    def _pointer_work_needed(self):
+        return self.panel_open or self.strip_down is not None or self.settings.get("edgeEnabled", False)
 
     def _tick_desktop(self):
         for _ in range(20):
@@ -781,8 +795,15 @@ class Desktop:
             if self.stopping:
                 return
         self._process_mouse()
-        now, point = time.monotonic(), win.cursor()
+        now = time.monotonic()
         self._refresh_shell(now)
+        if not self._pointer_work_needed():
+            if self.strip_rect:
+                win.show_window(self.strip_hwnd, win.SW_HIDE)
+                self.strip_rect = None
+            self.strip_hovered_since = None
+            return
+        point = win.cursor()
         if self.panel_open:
             held = win.pressed_buttons()
             escape = win.get_key(0x1B) < 0
@@ -796,11 +817,6 @@ class Desktop:
                     self._close_panel()
             self.esc_down = escape
             self._render_panel()
-            return
-        if not self.settings.get("edgeEnabled") and not self.strip_down:
-            if self.strip_rect:
-                win.show_window(self.strip_hwnd, win.SW_HIDE)
-                self.strip_rect = None
             return
         if self.strip_down:
             if not win.pressed_buttons() & 1:
@@ -820,7 +836,7 @@ class Desktop:
                 self._open_panel(monitor, anchor, from_strip=True)
 
     def run(self, startup=False):
-        self.home_monitor = win.current_monitor(win.cursor())
+        Thread(target=collect_stale, args=(self.profile,), name="gaojiling-view-cache", daemon=True).start()
         if not startup:
             self.commands.put(self._open_view)
         self.root.after(0, self._tick)

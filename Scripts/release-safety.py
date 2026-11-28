@@ -500,8 +500,17 @@ def user_data_state():
             "data": root_state(DATA), "preferences": root_state(PREFERENCES)}
 
 
-def record_user_data(output):
-    write_json(output, user_data_state())
+def record_user_data(output, require_database=False):
+    state = user_data_state()
+    if require_database:
+        tree = state["data"].get("tree", {})
+        if tree.get("", {}).get("type") != "directory":
+            raise RuntimeError("升级所需的原用户资料目录缺失或无法核验，未替换程序")
+        database = tree.get("monitor.sqlite", {})
+        checksum = database.get("sha256")
+        if database.get("type") != "file" or not checksum or checksum == hashlib.sha256(b"").hexdigest():
+            raise RuntimeError("升级所需的 monitor.sqlite 缺失、为空或无法核验，未替换程序")
+    write_json(output, state)
 
 
 def verify_user_data(baseline_path):
@@ -554,6 +563,7 @@ def main():
     action.add_argument("--final", action="store_true")
     action = actions.add_parser("record-user-data")
     action.add_argument("--output", required=True, type=Path)
+    action.add_argument("--require-database", action="store_true")
     action = actions.add_parser("verify-user-data")
     action.add_argument("--baseline", required=True, type=Path)
     args = parser.parse_args()
@@ -601,7 +611,7 @@ def main():
             print("唯一入口核验未完成；逐路径证据：" + str(args.output), file=sys.stderr)
             return 3
     elif args.action == "record-user-data":
-        record_user_data(args.output)
+        record_user_data(args.output, require_database=args.require_database)
     elif args.action == "verify-user-data":
         verify_user_data(args.baseline)
         print("用户资料与偏好保持不变；未创建任何备份")

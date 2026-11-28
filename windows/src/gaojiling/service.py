@@ -23,7 +23,6 @@ from gaojiling.events import BatteryNoticeDetector, EventDetector, sampling_inte
 from gaojiling.exchange import ExchangeInbox
 from gaojiling.exitpolicy import ExitPolicy
 from gaojiling.filesafety import atomic_text, send_to_trash
-from gaojiling.geometry import PanelAutoCollapse, dragging_handle, handle_frame, horizontal_ratio, panel_placement, vertical_ratio
 from gaojiling.memory import release_own, snapshot as memory_snapshot, system_cache_report
 from gaojiling.processes import cleanup_owner_installed, cleanup_owner_running
 from gaojiling.sessioncompare import new_detail, observe, public_compare, public_run
@@ -89,7 +88,6 @@ class Service:
         self.exit_rules = []
         self.exit_enabled = False
         self.review_inputs = {}
-        self.panel_state = PanelAutoCollapse()
         self.storage_history = []
         self.storage_history_path = self.data_dir / "storage-history.json"
         self.storage_history_writable = True
@@ -764,13 +762,4 @@ class Service:
         _write_new(destination, json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8"))
         self.last_export = destination
         return {"message": "已导出与原请求关联的交接结果。"}
-
-    def geometry(self, visible: dict, pointer: dict, grab: dict, size: dict | None = None):
-        frame = dragging_handle(pointer, grab, visible)
-        edge = "left" if frame["x"] - visible["x"] <= 32 else "right"
-        panel = None
-        if size:
-            anchor = handle_frame(visible, edge, vertical_ratio(frame, visible), horizontal_ratio(frame, visible))
-            panel = panel_placement(anchor, size, visible, self.store.settings["edge"])
-        return {"handle": frame, "verticalRatio": vertical_ratio(frame, visible), "horizontalRatio": horizontal_ratio(frame, visible), "panel": panel}
 

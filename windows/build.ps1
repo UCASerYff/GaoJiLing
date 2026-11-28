@@ -45,8 +45,9 @@ $common = @('--noconfirm', '--clean', '--onefile', '--paths', 'src', '--add-data
     (Join-Path $build "FileVersion.txt"), '--distpath', $programs)
 $guiWork = Join-Path $build "gui"
 $cliWork = Join-Path $build "cli"
-Invoke-Python -m PyInstaller @common --name GaoJiLing --windowed --workpath $guiWork --specpath $guiWork launch.py
-Invoke-Python -m PyInstaller @common --name GaoJiLing-cli --console --exclude-module gaojiling.desktop --exclude-module gaojiling.appwindow --workpath $cliWork --specpath $cliWork launch_cli.py
+Invoke-Python -m PyInstaller @common --name GaoJiLing --windowed --additional-hooks-dir (Join-Path $PSScriptRoot 'hooks') --workpath $guiWork --specpath $guiWork launch.py
+Invoke-Python -m PyInstaller @common --name GaoJiLing-cli --console --exclude-module gaojiling.desktop --exclude-module gaojiling.appwindow --exclude-module webview --workpath $cliWork --specpath $cliWork launch_cli.py
+Invoke-Python -B .\tests\smoke_webview_payload.py (Join-Path $programs 'GaoJiLing.exe') (Join-Path $programs 'GaoJiLing-cli.exe')
 
 $notice = Join-Path $build "ThirdPartyNotices.txt"
 $msiWork = Join-Path $build "msi"

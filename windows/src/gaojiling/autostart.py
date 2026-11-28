@@ -155,3 +155,52 @@ class Startup:
                 temporary.unlink(missing_ok=True)
         except (OSError, UnicodeError, subprocess.SubprocessError) as error:
             raise AppError(f"Windows 未能修改登录启动：{error}") from error
+
+
+def installer_remove_owned_startup() -> int:
+    """Best-effort per-user MSI cleanup of one verified, app-generated link."""
+    startup = Startup.for_launch(default_data=True)
+    if startup.link is not None:
+        try:
+            _remove_installer_link(startup)
+        except (AppError, OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return 0
+
+
+def _remove_installer_link(startup: Startup) -> None:
+    import ctypes as ct
+    from ctypes import wintypes as wt
+    import msvcrt
+    from gaojiling.filemeta import _windows_handle, identity, open_regular
+    from gaojiling.winmetrics import bind
+
+    link = startup.link
+    reader, observed = open_regular(link)
+    try:
+        if observed.st_nlink != 1 or not 0 < observed.st_size <= 1024 * 1024 or not startup._registered():
+            return
+        contents = os.read(reader, observed.st_size)
+        if len(contents) != observed.st_size:
+            return
+    finally:
+        os.close(reader)
+
+    # Hold read-only sharing during verification. Then reopen for DELETE,
+    # verify the same file and bytes again, and delete through that handle.
+    api, handle = _windows_handle(link, 0x80010000, 1)  # GENERIC_READ | DELETE
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        api.CloseHandle(handle)
+        raise
+    try:
+        current = os.fstat(descriptor)
+        if current.st_nlink != 1 or identity(current) != identity(observed) or os.read(descriptor, len(contents) + 1) != contents:
+            return
+        delete = bind(api, "SetFileInformationByHandle", wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p, wt.DWORD)
+        disposition = ct.c_ubyte(1)
+        if not delete(handle, 4, ct.byref(disposition), ct.sizeof(disposition)):  # FileDispositionInfo
+            raise ct.WinError(ct.get_last_error())
+    finally:
+        os.close(descriptor)

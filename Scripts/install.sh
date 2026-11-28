@@ -126,7 +126,7 @@ hdiutil attach -quiet -nobrowse -mountpoint "$MOUNT" "$PACKAGE"
 validate "$SOURCE" || exit 1
 SOURCE_VALIDATED=true
 python3 "$VERSION_TOOL" --info-plist "$SOURCE/Contents/Info.plist" >/dev/null || exit 1
-if [[ -e "$DESTINATION" ]]; then validate "$DESTINATION" || exit 1; fi
+if [[ -e "$DESTINATION" || -L "$DESTINATION" ]]; then validate "$DESTINATION" || exit 1; fi
 ditto "$SOURCE" "$NEW_APP"
 validate "$NEW_APP" || exit 1
 NEW_IDENTITY="$(python3 "$SAFETY" identity --app "$NEW_APP")"
@@ -134,13 +134,15 @@ STAGED_RECEIPT_SHA="$(python3 "$SAFETY" record-staged --app "$NEW_APP" --work "$
   --install-record "$INSTALL_RECORD" --expected-identity "$NEW_IDENTITY")"
 detach_source || exit 1
 stop_product || exit 1
-python3 "$SAFETY" record-user-data --output "$INSTALL_RECORD/user-data-before.json"
-if [[ -e "$DESTINATION" ]]; then
+user_data_options=()
+if [[ -e "$DESTINATION" || -L "$DESTINATION" ]]; then
   OLD_IDENTITY="$(python3 "$SAFETY" identity --app "$DESTINATION")"
-  REPLACEMENT_STARTED=true
+  user_data_options=(--require-database)
+fi
+python3 "$SAFETY" record-user-data --output "$INSTALL_RECORD/user-data-before.json" "${user_data_options[@]}" || exit 1
+REPLACEMENT_STARTED=true
+if [[ -n "$OLD_IDENTITY" ]]; then
   python3 "$SAFETY" move-app --app "$DESTINATION" --output "$OLD_APP" --expected-identity "$OLD_IDENTITY"
-else
-  REPLACEMENT_STARTED=true
 fi
 python3 "$SAFETY" move-app --app "$NEW_APP" --output "$DESTINATION" --expected-identity "$NEW_IDENTITY"
 validate "$DESTINATION" || exit 1

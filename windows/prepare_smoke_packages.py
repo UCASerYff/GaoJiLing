@@ -77,6 +77,7 @@ def isolated_copy(
             raise ValueError("Source MSI changed while preparing its private copy")
     database = msilib.OpenDatabase(str(destination), msilib.MSIDBOPEN_TRANSACT)
     product = guid(uuid.uuid4())
+    private_install_marker = "Software\\GaoJiLingInstallerFixture-" + product.strip("{}")
     execute(database, f"UPDATE `Property` SET `Value` = '{product}' WHERE `Property` = 'ProductCode'")
     execute(database, f"UPDATE `Property` SET `Value` = '{family}' WHERE `Property` = 'UpgradeCode'")
     execute(database, "UPDATE `Property` SET `Value` = 'GaoJiLing installer smoke' WHERE `Property` = 'ProductName'")
@@ -97,6 +98,7 @@ def isolated_copy(
         replacement = components.setdefault(canonical, guid(uuid.uuid4()))
         execute(database, f"UPDATE `Component` SET `ComponentId` = '{replacement}' WHERE `ComponentId` = '{canonical}'")
     execute(database, "UPDATE `Component` SET `Condition` = '0' WHERE `Component` = 'Registration'")
+    execute(database, f"UPDATE `RegLocator` SET `Key` = '{private_install_marker}' WHERE `Signature_` = 'GaoPreviousInstallDir'")
     summary = database.GetSummaryInformation(1)
     package_code = guid(uuid.uuid4())
     summary.SetProperty(msilib.PID_REVNUMBER, package_code)
@@ -106,10 +108,12 @@ def isolated_copy(
     database = msilib.OpenDatabase(str(destination), msilib.MSIDBOPEN_READONLY)
     properties = dict(read_rows(database, "SELECT `Property`, `Value` FROM `Property`", 2))
     registrations = read_rows(database, "SELECT `Condition` FROM `Component` WHERE `Component` = 'Registration'", 1)
+    location_markers = read_rows(database, "SELECT `Key` FROM `RegLocator` WHERE `Signature_` = 'GaoPreviousInstallDir'", 1)
     fixture_families = {code for (code,) in read_rows(database, "SELECT `UpgradeCode` FROM `Upgrade`", 1)}
     component_codes = {code for (code,) in read_rows(database, "SELECT `ComponentId` FROM `Component`", 1)}
     if (properties.get("ProductCode") != product or properties.get("UpgradeCode") != family
             or fixture_families != {family} or registrations != [("0",)]
+            or any(key != private_install_marker for (key,) in location_markers)
             or not component_codes <= set(components.values())
             or database.GetSummaryInformation(0).GetProperty(msilib.PID_REVNUMBER) != package_code.encode("ascii")):
         raise ValueError("MSI isolation could not be verified")

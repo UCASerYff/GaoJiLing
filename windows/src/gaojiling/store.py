@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import stat
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from gaojiling.errors import AppError
@@ -17,6 +19,7 @@ from gaojiling.sessioncompare import BACKUP_PREFIX, DETAIL_LIMIT, POINT_LIMIT, v
 from gaojiling.timeutil import check_unix, cocoa_to_unix, now_unix, unix_to_cocoa
 
 _TABLES = ("samples", "events", "sessions", "preferences")
+_COUNT_TABLES = _TABLES[:3]
 _VISIBLE_METRICS = ("cpu", "memory", "compressed", "swap", "pressure", "gpu", "temperature",
                     "diskFree", "diskRead", "diskWrite", "networkDown", "networkUp")
 _METRIC_IDS = {*_VISIBLE_METRICS, "cpuPower", "gpuPower"}
@@ -26,6 +29,43 @@ CREATE TABLE events(id TEXT PRIMARY KEY, t REAL NOT NULL, payload TEXT NOT NULL)
 CREATE TABLE sessions(id TEXT PRIMARY KEY, t REAL NOT NULL, payload TEXT NOT NULL);
 CREATE TABLE preferences(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
 """
+
+
+def _counts(db):
+    return {name: db.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0] for name in _COUNT_TABLES}
+
+
+def inspect_counts(directory: Path):
+    """Read a quiescent profile without opening the writable store."""
+    path = directory / "monitor.sqlite"
+    companions = [path.with_name(path.name + suffix) for suffix in ("-wal", "-shm", "-journal")]
+    try:
+        def state(file):
+            try:
+                return file.lstat()
+            except FileNotFoundError:
+                return None
+
+        database = state(path)
+        if database is None:
+            if any(state(item) is not None for item in companions):
+                raise AppError("无法统计历史数据：缺少 SQLite 主库。")
+            return dict.fromkeys(_COUNT_TABLES, 0)
+        if not stat.S_ISREG(database.st_mode):
+            raise AppError("无法统计历史数据：SQLite 主库不是普通文件。")
+        for journal in (companions[0], companions[2]):
+            present = state(journal)
+            if present and (not stat.S_ISREG(present.st_mode) or present.st_size):
+                raise AppError("资料库仍有待处理的 SQLite 日志。请先正常打开并退出搞机灵，再查看统计。")
+        # mode=ro alone may still create WAL sidecars in a writable directory.
+        # CLI holds the profile lock and has ruled out uncheckpointed data.
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not set(_TABLES).issubset(names):
+                raise AppError("无法统计历史数据：资料表与搞机灵不一致。")
+            return _counts(db)
+    except (OSError, sqlite3.Error) as error:
+        raise AppError(f"无法只读统计历史数据：{error}") from error
 _SESSION_COMPARISON_TABLE = """
 CREATE TABLE IF NOT EXISTS session_comparison(
     id TEXT PRIMARY KEY, t REAL NOT NULL, end REAL NOT NULL, payload TEXT NOT NULL
@@ -563,12 +603,8 @@ class MonitorStore:
 
     def counts(self) -> dict:
         if self.db is None:
-            return {"samples": None, "events": None, "sessions": None}
-        return {
-            "samples": self.db.execute("SELECT COUNT(*) FROM samples").fetchone()[0],
-            "events": self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
-            "sessions": self.db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
-        }
+            return dict.fromkeys(_COUNT_TABLES)
+        return _counts(self.db)
 
     def clear(self, scope: str, before: float | None = None) -> int:
         self.require()

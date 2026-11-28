@@ -1,12 +1,82 @@
 import json
 import os
 from pathlib import Path
+from queue import SimpleQueue
 from types import SimpleNamespace
 
 import pytest
 
 from gaojiling.autostart import Startup
 from gaojiling.errors import AppError
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Win32 desktop polling")
+def test_disabled_trigger_idles_without_cursor_but_panel_resumes_fast_poll(monkeypatch):
+    from gaojiling import desktop
+
+    host = desktop.Desktop.__new__(desktop.Desktop)
+    host.service = SimpleNamespace(store=SimpleNamespace(settings={"edgeEnabled": False}))
+    host.commands = SimpleQueue()
+    host.stopping = False
+    host.panel_open = False
+    host.strip_down = host.panel_down = None
+    host.strip_rect, host.strip_hwnd = (1, 2, 3, 4), 21
+    host.strip_hovered_since = 10
+    work = []
+    host._process_mouse = lambda: work.append("queued mouse")
+    host._refresh_shell = lambda _now: work.append("shell refresh")
+    host.root = SimpleNamespace(after=lambda delay, _: work.append(delay))
+    host.commands.put(lambda: work.append("command"))
+    monkeypatch.setattr(desktop.win, "show_window", lambda hwnd, mode: work.append((hwnd, mode)))
+    monkeypatch.setattr(desktop.win, "cursor", lambda: pytest.fail("cursor read with no pointer work"))
+
+    host._tick()
+    assert work == ["command", "queued mouse", "shell refresh", (21, desktop.win.SW_HIDE), 150]
+    assert host.strip_rect is None and host.strip_hovered_since is None
+
+    host.panel_open = True  # The tray / global hotkey can still open it while the trigger is disabled.
+    host.esc_down = False
+    host.bridge = None
+    host._inside_panel = lambda point: point == (4, 5)
+    host.collapse = SimpleNamespace(should_collapse=lambda _now, inside, *_: not inside)
+    host._render_panel = lambda: work.append("render panel")
+    monkeypatch.setattr(desktop.win, "cursor", lambda: (4, 5))
+    monkeypatch.setattr(desktop.win, "pressed_buttons", lambda: 0)
+    monkeypatch.setattr(desktop.win, "get_key", lambda _: 0)
+    work.clear()
+    host._tick()
+    assert work == ["queued mouse", "shell refresh", "render panel", 33]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Win32 work area refresh")
+def test_unsaved_strip_position_refreshes_named_display_work_area(monkeypatch):
+    from gaojiling import desktop
+
+    host = desktop.Desktop.__new__(desktop.Desktop)
+    panel = {"displayId": "", "verticalRatio": 0.5, "horizontalRatio": None}
+    host.service = SimpleNamespace(store=SimpleNamespace(settings={"edge": "right"}, panel=panel))
+    host.home_display = host.strip_monitor = host.strip_monitor_target = None
+    host.strip_rect = None
+    host.next_monitor_refresh = 0
+    before = ("home", (0, 0), {"x": 0, "y": 0, "width": 800, "height": 600}, 1)
+    after = ("home", (0, 0), {"x": 0, "y": 0, "width": 650, "height": 620}, 1.5)
+    other = ("other", (900, 0), {"x": 0, "y": 0, "width": 900, "height": 550}, 1)
+    known = {"home": before}
+    monkeypatch.setattr(desktop.win, "named_monitor", known.get)
+    monkeypatch.setattr(desktop.win, "current_monitor", lambda point: before if point[0] == 1 else other)
+    host._close_panel = lambda: None
+
+    monitor, frame = host._strip_location((1, 2))
+    assert (monitor, frame["x"]) == (before, 780)
+    known["home"] = after
+    assert host._strip_location((901, 2))[0] == before
+    host._display_changed()
+    monitor, frame = host._strip_location((901, 2))
+    assert (monitor, frame["x"]) == (after, 630)
+    del known["home"]
+    host._display_changed()
+    assert host._strip_location((901, 2))[0] == other
+    assert host.home_display == "other"
 
 
 def test_startup_uses_only_its_shortcut_and_reports_windows_policy(tmp_path, monkeypatch):

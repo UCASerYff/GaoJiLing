@@ -5,7 +5,9 @@ import threading
 from pathlib import Path
 
 from gaojiling.autostart import Startup
+from gaojiling.errors import AppError
 from gaojiling.service import Service, default_data_dir
+from gaojiling.store import inspect_counts
 from gaojiling.version import display
 from gaojiling.web import serve
 
@@ -18,6 +20,7 @@ def main(argv=None, default_gui=True) -> int:
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--startup", action="store_true", help="从登录启动进入托盘")
     parser.add_argument("--app-window", nargs=3, metavar=("URL", "SIGNALS", "THEME"), help=argparse.SUPPRESS)
+    parser.add_argument("--installer-remove-owned-startup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--inspect", action="store_true")
     args = parser.parse_args(argv)
@@ -29,34 +32,46 @@ def main(argv=None, default_gui=True) -> int:
     if args.version:
         print(display())
         return 0
+    if args.installer_remove_owned_startup:
+        from gaojiling.autostart import installer_remove_owned_startup
+
+        return installer_remove_owned_startup()
     directory = Path(args.data_dir) if args.data_dir else default_data_dir()
     if args.port < 0 or args.port > 65535:
         print("端口无效", file=sys.stderr)
         return 2
     native = default_gui and os.name == "nt" and not (args.inspect or args.serve or args.no_browser)
     instance = None
-    if native:
-        from gaojiling.desktop import DesktopInstance
+    if os.name == "nt":
+        from gaojiling.instance import ProfileInstance
 
-        instance = DesktopInstance(directory)
-        if instance.existing:
-            try:
-                return 0 if args.startup or instance.activate() else 1
-            finally:
-                instance.close()
+        try:
+            instance = ProfileInstance(directory)
+        except (OSError, RuntimeError) as error:
+            print(f"无法确认资料目录的唯一实例：{error}", file=sys.stderr)
+            return 1
     service = None
     try:
-        service = Service(directory, start_sampling=not args.inspect)
-        service.startup = Startup.for_launch(default_data=native and not args.data_dir)
+        if instance is not None and instance.existing:
+            if native:
+                from gaojiling.desktop import activate_instance
+
+                if args.startup or activate_instance(instance.name):
+                    return 0
+            print("资料目录已被搞机灵使用。请退出正在使用它的实例，或为调试指定独立资料目录。",
+                  file=sys.stderr)
+            return 1
         if args.inspect:
-            counts = service.store.counts()
-            if service.store.db is None:
-                print(service.store.status or "历史数据暂时无法读取")
+            try:
+                counts = inspect_counts(directory)
+            except AppError as error:
+                print(error, file=sys.stderr)
                 return 1
-            print(f"samples {counts['samples']}")
-            print(f"events {counts['events']}")
-            print(f"sessions {counts['sessions']}")
+            for name, count in counts.items():
+                print(f"{name} {count}")
             return 0
+        service = Service(directory, start_sampling=True)
+        service.startup = Startup.for_launch(default_data=native and not args.data_dir)
         if native:
             return run_desktop(service, args, instance)
         httpd, _token = serve(service, port=args.port, open_browser=not args.no_browser)
@@ -66,10 +81,12 @@ def main(argv=None, default_gui=True) -> int:
         except KeyboardInterrupt:
             pass
     finally:
-        if service:
-            service.close()
-        if instance:
-            instance.close()
+        try:
+            if service is not None:
+                service.close()
+        finally:
+            if instance is not None:
+                instance.close()
     return 0
 
 

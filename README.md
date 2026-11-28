@@ -1,4 +1,4 @@
-# 搞机灵 V1.16
+# 搞机灵 V1.17
 
 <img src="Assets/AppIcon.png" width="96" alt="搞机灵：黑底白字的机灵图标">
 
@@ -8,7 +8,7 @@
 
 [macOS 正式版 1.16 构建 117](https://github.com/UCASerYff/GaoJiLing/releases/tag/v1.16-build.117) · [Windows 正式版 1.16 构建 7](https://github.com/UCASerYff/GaoJiLing/releases/tag/windows-v1.16-build.7) · [使用说明](#功能)
 
-## macOS V1.16 构建 117 源码
+## macOS V1.17 构建 118 候选源码
 
 关闭贴边入口并收起悬浮面板时停止指针轮询。使用菜单或快捷键打开面板后恢复指针检查，系统睡眠期间停用该轮询。
 
@@ -38,7 +38,7 @@
 
 从 GitHub Releases 下载 DMG，打开后将“搞机灵.app”拖入“Applications”。更新时先退出旧版，再替换应用；历史、任务和设置保存在独立的数据目录中。发布页同时提供安装包的 SHA-256 校验文件。
 
-V1.16 安装包使用 Apple Development 签名，未作 Apple Developer ID 签名或公证，仍受 macOS 正常安全检查。此次由旧 ad-hoc 身份切换，系统权限不会自动继承；需要权限时请在系统设置中正常授权。也可以按下方步骤从源码构建。
+已公开的 macOS V1.16 构建 117 安装包使用 Apple Development 签名，未作 Apple Developer ID 签名或公证，仍受 macOS 正常安全检查。需要权限时请在系统设置中正常授权。也可以按下方步骤从源码构建。
 
 ## 功能
 
@@ -147,7 +147,7 @@ CPU 与应用 CPU 统一采用全机 0–100% 口径，与活动监视器的单�
 
 GitHub 托管 `macos-15` 或本机 ARM64 Mac 的无发布签名核验入口为 `bash Scripts/verify-macos.sh`。它运行生产构建的 C 与 Swift 编译、宿主 Info.plist 核验和定向测试，临时产物在退出时清理。
 
-构建输出为 Release/GaoJiLing-1.16.dmg 及对应的 .sha256 文件。构建使用专属 `.noindex` 临时目录，并在退出时清理。`--app-only` 的目标也必须位于真实 `.noindex` 容器内，使用后精确清除展开副本。
+当前候选构建输出为 `Release/GaoJiLing-1.17.dmg` 及对应的 `.sha256` 文件。构建使用专属 `.noindex` 临时目录，并在退出时清理。`--app-only` 的目标也必须位于真实 `.noindex` 容器内，使用后精确清除展开副本。
 
 项目安装脚本默认不自动启动或冒烟。资料核验只读取真实目录和偏好，不打开 SQLite 逻辑连接，也不复制主库、WAL、SHM 或其他附件。临时展开程序、镜像与本应用登记按精确路径收尾。运行：
 

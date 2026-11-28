@@ -46,7 +46,9 @@ def test_non_windows_trash_refuses_instead_of_deleting(tmp_path):
 
 
 def test_version_matches_mac_marketing_version():
-    assert display() == "1.16+8"
+    mac_version_file = Path(__file__).resolve().parents[2] / "VERSION"
+    mac_version = mac_version_file.read_text(encoding="ascii").strip()
+    assert display() == f"{mac_version}+8"
 
 
 def test_sampling_interval_slows_down_only_in_the_background():
